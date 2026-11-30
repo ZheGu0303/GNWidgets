@@ -1,0 +1,11 @@
+<RCC>
+    <qresource prefix="/">
+        <file>icons/customerservice.png</file>
+        <file>icons/logo_mihoyo.png</file>
+        <file>icons/logo_qq.png</file>
+        <file>icons/logo_wechat.png</file>
+        <file>icons/logo_weibo.png</file>
+        <file>icons/map.png</file>
+        <file>icons/question.png</file>
+    </qresource>
+</RCC>
