@@ -6,8 +6,38 @@
 #include <QTimer>
 #include <QStyle>
 #include <QCursor>
-#include <QDebug>
+#include <QMessageBox>
 #include "utils.hpp"
+
+#ifdef Q_OS_WIN
+namespace
+{
+class PopupMouseMoveEvent : public QEvent
+{
+public:
+	static Type eventType()
+	{
+		static const Type type = static_cast<Type>(QEvent::registerEventType());
+		return type;
+	}
+
+	 explicit PopupMouseMoveEvent(const QPoint& globalPos)
+		: QEvent(eventType()), m_globalPos(globalPos)
+	{
+	}
+
+	QPoint globalPos() const
+	{
+		return m_globalPos;
+	}
+
+private:
+	QPoint m_globalPos;
+};
+}
+
+BasePopupButton* BasePopupButton::s_mouseHookOwner = nullptr;
+#endif
 
 BasePushButton::BasePushButton(QWidget* parent)
 	: QAbstractButton(parent)
@@ -204,19 +234,6 @@ BaseRadioButton::~BaseRadioButton() = default;
 BasePopupButton::BasePopupButton(QWidget* parent /* = nullptr */)
 	:BasePushButton(parent)
 {
-	// 没招了m_blankWidget透明窗口好像没办法触发鼠标事件，先用QTimer替代处理吧
-	m_blankWidget = new QWidget();
-	m_blankWidget->setWindowFlags(m_blankWidget->windowFlags() | Qt::Window | Qt::FramelessWindowHint);
-	m_blankWidget->setFocusPolicy(Qt::NoFocus);
-	m_blankWidget->setMouseTracking(true);
-	m_blankWidget->setAttribute(Qt::WA_ShowWithoutActivating);
-	m_blankWidget->setAttribute(Qt::WA_TranslucentBackground);
-	m_blankWidget->setAttribute(Qt::WA_TransparentForMouseEvents, false);
-	QPalette blankPalette = m_blankWidget->palette();
-	blankPalette.setColor(QPalette::Window, QColor(0, 0, 0, 1));
-	m_blankWidget->setPalette(blankPalette);
-	m_blankWidget->setAutoFillBackground(true);
-
 	m_popupTimer = new QTimer(this);
 	m_popupTimer->setInterval(100);
 	connect(m_popupTimer, &QTimer::timeout, this, &BasePopupButton::onPopupTimeout);
@@ -228,14 +245,8 @@ BasePopupButton::BasePopupButton(QWidget* parent /* = nullptr */)
 
 BasePopupButton::~BasePopupButton()
 {
-	if (m_blankWidget)
-	{
-		m_blankWidget->close();
-		m_blankWidget->removeEventFilter(this);
-
-		delete m_blankWidget;
-		m_blankWidget = nullptr;
-	}
+	if (!m_bUseTimerToHidePopup)
+		stopMouseHook();
 }
 
 void BasePopupButton::setPopupSpacing(int spacing)
@@ -269,7 +280,10 @@ bool BasePopupButton::eventFilter(QObject* watched, QEvent* event)
 	{
 		if (watched == this)
 		{
-			m_popupTimer->stop();
+			if (m_bUseTimerToHidePopup)
+				m_popupTimer->stop();
+			else
+				stopMouseHook();
 
 			showPopupWidget();
 			return true;
@@ -279,7 +293,10 @@ bool BasePopupButton::eventFilter(QObject* watched, QEvent* event)
 	{
 		if (watched == this || watched == m_popupWidget)
 		{
-			m_popupTimer->start();
+			if (m_bUseTimerToHidePopup)
+				m_popupTimer->start();
+			else
+				startMouseHook();
 
 			hidePopupWidget();
 			return true;
@@ -287,6 +304,107 @@ bool BasePopupButton::eventFilter(QObject* watched, QEvent* event)
 	}
 
 	return BasePushButton::eventFilter(watched, event);
+}
+
+bool BasePopupButton::event(QEvent* event)
+{
+#ifdef Q_OS_WIN
+	if (event->type() == PopupMouseMoveEvent::eventType())
+	{
+		auto* mouseMoveEvent = static_cast<PopupMouseMoveEvent*>(event);
+		handleMouseMove(mouseMoveEvent->globalPos());
+		return true;
+	}
+#endif
+
+	return BasePushButton::event(event);
+}
+
+#ifdef Q_OS_WIN
+LRESULT CALLBACK BasePopupButton::mouseHookProc(int code, WPARAM wParam, LPARAM lParam)
+{
+	if (code == HC_ACTION && wParam == WM_MOUSEMOVE && s_mouseHookOwner)
+	{
+		const auto* mouseData = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
+		QCoreApplication::postEvent(
+			s_mouseHookOwner,
+			new PopupMouseMoveEvent(QPoint(mouseData->pt.x, mouseData->pt.y)));
+	}
+
+	return CallNextHookEx(nullptr, code, wParam, lParam);
+}
+#endif
+
+void BasePopupButton::startMouseHook()
+{
+#ifdef Q_OS_WIN
+	if (m_mouseHook)
+		return;
+
+	if (s_mouseHookOwner && s_mouseHookOwner != this)
+		s_mouseHookOwner->stopMouseHook();
+
+	// 通过鼠标钩子检测鼠标位置判断当前popupWidget是否应该隐藏，仅作为一种可行的实现方法，不用优先使用
+	// GPT答鼠标钩子触发比较频繁，性能应该会比100ms定时器差
+	// TODO: 测一下两种方式的性能
+
+	m_mouseHook = SetWindowsHookExW(
+		WH_MOUSE_LL,
+		&BasePopupButton::mouseHookProc,
+		GetModuleHandleW(nullptr),
+		0);
+	if (m_mouseHook)
+		s_mouseHookOwner = this;
+#else
+	Q_ASSERT(false);
+	QMessageBox::warning(nullptr, __FUNCTION__, QString("%1: %2").arg(__FUNCTION__).arg("The function is not implemented on this platform, and the hidden logic of the pop-up widget is affected. Please check the code"));
+#endif // Q_OS_WIN
+}
+
+void BasePopupButton::stopMouseHook()
+{
+#ifdef Q_OS_WIN
+	if (m_mouseHook)
+	{
+		UnhookWindowsHookEx(m_mouseHook);
+		m_mouseHook = nullptr;
+	}
+
+	if (s_mouseHookOwner == this)
+		s_mouseHookOwner = nullptr;
+#else
+	Q_ASSERT(false);
+	QMessageBox::warning(nullptr, __FUNCTION__, QString("%1: %2").arg(__FUNCTION__).arg("The function is not implemented on this platform, and the hidden logic of the pop-up widget is affected. Please check the code"));
+#endif // Q_OS_WIN
+}
+
+void BasePopupButton::handleMouseMove(const QPoint& globalPos)
+{
+	if (!m_popupWidget || !m_popupWidget->isVisible())
+	{
+		if (m_bUseTimerToHidePopup)
+			m_popupTimer->stop();
+		else
+			stopMouseHook();
+		return;
+	}
+
+	if (!isMouseInShowPopupArea(globalPos))
+		hidePopupWidget(true);
+}
+
+
+void BasePopupButton::setUseTimerToHidePopup(bool bUse)
+{
+	m_popupTimer->stop();
+
+	// 只在Windows上实现了非QTimer方式隐藏popup的方式，其他平台还是要用QTimer
+#ifdef Q_OS_WIN
+	stopMouseHook();
+	m_bUseTimerToHidePopup = bUse;
+#else
+	m_bUseTimerToHidePopup = true;
+#endif
 }
 
 void BasePopupButton::showPopupWidget()
@@ -300,8 +418,6 @@ void BasePopupButton::showPopupWidget()
 
 	m_bHover = true;
 	update();
-
-	qDebug() << "popup: " << popupWidgetGlobalGeo.x() << ',' << popupWidgetGlobalGeo.y() << "  " << popupWidgetGlobalGeo.width() << ',' << popupWidgetGlobalGeo.height();
 }
 
 void BasePopupButton::hidePopupWidget(bool bForce)
@@ -394,12 +510,21 @@ QRect BasePopupButton::getGlobalSafeGeometry(QRect btnRect, QRect popupRect)
 
 bool BasePopupButton::isMouseInShowPopupArea()
 {
-	QPoint mouseGlobalPos = QCursor::pos();
+	return isMouseInShowPopupArea(QCursor::pos());
+}
+
+bool BasePopupButton::isMouseInShowPopupArea(const QPoint& mouseGlobalPos)
+{
 	QRect btnRect(mapToGlobal(QPoint(0, 0)), size());
 	// 如果还没有设置popupWidget，就让popupRect与btnRect相同，相当于只判断鼠标是否在按钮上，不影响后面的结果
 	QRect popupRect = m_popupWidget ? QRect(m_popupWidget->mapToGlobal(QPoint(0, 0)), m_popupWidget->size()) : btnRect;
 
 	return btnRect.contains(mouseGlobalPos) || popupRect.contains(mouseGlobalPos) || getGlobalSafeGeometry().contains(mouseGlobalPos);
+}
+
+void BasePopupButton::onPopupTimeout()
+{
+	hidePopupWidget();
 }
 
 void BasePopupButton::onAppStateChanged(Qt::ApplicationState state)
@@ -418,20 +543,13 @@ void BasePopupButton::onFocusWindowChanged(QWindow* focusWindow)
 
 	const QWindow* buttonWindow = window() ? window()->windowHandle() : nullptr;
 	const QWindow* popupWindow = m_popupWidget ? m_popupWidget->windowHandle() : nullptr;
-	const QWindow* blankWindow = m_blankWidget ? m_blankWidget->windowHandle() : nullptr;
 
 	// 焦点仍然属于当前按钮、弹窗或遮罩窗口时，不隐藏
 	if (focusWindow != buttonWindow &&
-		focusWindow != popupWindow &&
-		focusWindow != blankWindow)
+		focusWindow != popupWindow)
 	{
 		hidePopupWidget(true);
 	}
-}
-
-void BasePopupButton::onPopupTimeout()
-{
-	hidePopupWidget();
 }
 
 // TODO: 是否需要增加高分屏适配的函数，比如dpiScaled(width)

@@ -3,6 +3,17 @@
 #include <QRadioButton>
 #include <QMargins>
 #include <QPointer>
+#include <QPoint>
+
+// Windows.h中将min、max定义为了宏，与std::min、std::max冲突，可以通过定义NOMINMAX宏解决
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+class QTimer;
 
 class BasePushButton : public QAbstractButton
 {
@@ -67,12 +78,15 @@ public:
 
 protected:
 	bool eventFilter(QObject* watched, QEvent* event) override;
+	bool event(QEvent* event) override;
 
+	void setUseTimerToHidePopup(bool bUse);
 	void showPopupWidget();
 	void hidePopupWidget(bool bForce = false);
 	QRect adjustPopupWidget();
 	QRect getGlobalSafeGeometry(QRect btnRect = QRect(), QRect popupRect = QRect());
 	bool isMouseInShowPopupArea();
+	bool isMouseInShowPopupArea(const QPoint& mouseGlobalPos);
 
 protected slots:
 	void onPopupTimeout();
@@ -80,11 +94,24 @@ protected slots:
 	void onFocusWindowChanged(QWindow* focusWindow);
 
 private:
+#ifdef Q_OS_WIN
+	static LRESULT CALLBACK mouseHookProc(int code, WPARAM wParam, LPARAM lParam);
+#endif
+	void startMouseHook();
+	void stopMouseHook();
+	void handleMouseMove(const QPoint& globalPos);
+
+private:
+#ifdef Q_OS_WIN
+	static BasePopupButton* s_mouseHookOwner;
+	HHOOK m_mouseHook = nullptr;
+#endif // Q_OS_WIN
+
 	int m_nPopupSpacing = 8;
 	Direction m_popupDirection = Direction::Left;
 	QTimer* m_popupTimer = nullptr;
-	QPointer<QWidget> m_blankWidget = nullptr;
 	QPointer<QWidget> m_popupWidget = nullptr;
+	bool m_bUseTimerToHidePopup = true;
 };
 
 class PrimaryPushButton : public BasePushButton
